@@ -1,5 +1,4 @@
 # MapTapsBot
-*installer has not been tested yet*
 
 A Discord bot for tracking [MapTap](https://maptap.gg) daily scores, leaderboards, rank movements, and perfect 100s, built for **Alpine Linux + OpenRC** with a Python `venv`. Made 99.9% with different flavors of Gemini AI and then reviewed and tweaked.
 
