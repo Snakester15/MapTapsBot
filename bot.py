@@ -6,6 +6,8 @@ import csv
 import io
 from discord.ext import commands, tasks
 
+#tewst
+
 # --- CONFIGURATION ---
 DAILY_CHANNEL_ID = 1501065284067397662
 
