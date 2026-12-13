@@ -6,8 +6,6 @@ import csv
 import io
 from discord.ext import commands, tasks
 
-#tewst
-
 # --- CONFIGURATION ---
 DAILY_CHANNEL_ID = 1501065284067397662
 
@@ -516,4 +514,4 @@ async def sync_history(ctx, limit: int = 1000):
     conn.commit()
     await ctx.send(f"**Sync Complete!** Found and saved **{count}** MapTap scores.")
 
-bot.run('dakeywillgohere')
+bot.run('MTUxODc5MDMzNzUsfgisjdfg;lksdjfg;lskdfjg;sl')
