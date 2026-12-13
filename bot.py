@@ -200,14 +200,14 @@ def parse_maptap_message(content: str):
 def get_user_stats(before_date=None):
     if before_date:
         c.execute("""
-            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum)
+            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum), MAX(score)
             FROM scores
             WHERE date_played <= ?
             GROUP BY user_id
         """, (before_date,))
     else:
         c.execute("""
-            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum)
+            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum), MAX(score)
             FROM scores
             GROUP BY user_id
         """)
@@ -235,14 +235,24 @@ def get_user_stats(before_date=None):
             'avg_guess': avg_guess,
             'perfects': r[4] or 0,
             'games': r[5],
-            'days_ago': days_ago
+            'days_ago': days_ago,
+            'best_score': r[8] or 0
         })
     return stats
 
 def get_activity_text(u: Dict[str, Any]) -> str:
-    days_str = "today" if u["days_ago"] == 0 else f"{u['days_ago']} days ago"
-    return f"*( {u['games']} games, played {days_str} )*"
+    label = "game" if u["games"] == 1 else "games"
+    return f"*( {u['games']} {label} )*"
 
+def get_detailed_activity_text(u: Dict[str, Any]) -> str:
+    label = "game" if u["games"] == 1 else "games"
+    if u["days_ago"] == 0:
+        days_str = "today"
+    elif u["days_ago"] == 1:
+        days_str = "1 day ago"
+    else:
+        days_str = f"{u['days_ago']} days ago"
+    return f"*( {u['games']} {label}, played {days_str} )*"
 
 def generate_board_with_movement(
     stats_before: List[Dict[str, Any]],
@@ -256,12 +266,14 @@ def generate_board_with_movement(
         by_avg_final = sorted(avg_eligible, key=lambda x: x["avg_final"], reverse=True)
         by_avg_guess = sorted(avg_eligible, key=lambda x: x["avg_guess"], reverse=True)
         by_perfects = sorted(stats, key=lambda x: x["perfects"], reverse=True)
+        by_best = sorted(stats, key=lambda x: x["best_score"], reverse=True)
 
         return {
+            "best": by_best,
+            "perfects": by_perfects,
             "total": by_total,
             "avg_final": by_avg_final,
-            "avg_guess": by_avg_guess,
-            "perfects": by_perfects,
+            "avg_guess": by_avg_guess
         }
 
     old_data = parse_ranks(stats_before)
@@ -273,10 +285,11 @@ def generate_board_with_movement(
         output_lines = ["📈 Live Rank Updates 📈\n"]
 
     categories = [
+        ("🔥 Highest Single-Game Score", "best", "best_score", False),
+        ("💯 Most Perfect 100s", "perfects", "perfects", False),
         ("🏆 Highest Total Score", "total", "total_score", False),
         ("📊 Best Average Final Score (Min 5 games, active last 30 days)", "avg_final", "avg_final", True),
-        ("🎯 Best Average Guess Score (Min 5 games, active last 30 days)", "avg_guess", "avg_guess", True),
-        ("💯 Most Perfect 100s", "perfects", "perfects", False),
+        ("🎯 Best Average Guess Score (Min 5 games, active last 30 days)", "avg_guess", "avg_guess", True),   
     ]
 
     def get_idx(uid: Optional[int], lst: List[Dict[str, Any]]) -> Optional[int]:
@@ -342,11 +355,26 @@ def generate_top_5_message() -> str:
     by_avg_final = sorted(avg_eligible, key=lambda x: x["avg_final"], reverse=True)
     by_avg_guess = sorted(avg_eligible, key=lambda x: x["avg_guess"], reverse=True)
     by_perfects = sorted(stats, key=lambda x: x["perfects"], reverse=True)
+    c.execute("""
+        SELECT user_id, score, date_played
+        FROM scores
+        ORDER BY score DESC, date_played ASC
+        LIMIT 5
+    """)
+    top_single_games = c.fetchall()
 
     msg = "🗺️ MapTap Top 5 Leaderboards 🗺️\n"
     msg += "🔗 Play today's map at <https://maptap.gg>\n\n"
 
-    msg += "🏆 Highest Total Score\n"
+    msg += "🔥 Highest Single-Game Scores\n"
+    for i, (uid, best_score, date_played) in enumerate(top_single_games, 1):
+        msg += f"{i}. <@{uid}> — `{best_score}` *( {date_played} )*\n"
+
+    msg += "\n💯 Most Perfect 100s\n"
+    for i, u in enumerate(by_perfects[:5], 1):
+        msg += f"{i}. <@{u['user_id']}> — `{u['perfects']}` {get_activity_text(u)}\n"
+
+    msg += "\n🏆 Highest Total Score\n"
     for i, u in enumerate(by_total[:5], 1):
         msg += f"{i}. <@{u['user_id']}> — `{u['total_score']}` {get_activity_text(u)}\n"
 
@@ -361,11 +389,7 @@ def generate_top_5_message() -> str:
         msg += "*No players qualify yet.*\n"
     for i, u in enumerate(by_avg_guess[:5], 1):
         msg += f"{i}. <@{u['user_id']}> — `{u['avg_guess']:.1f}` {get_activity_text(u)}\n"
-
-    msg += "\n💯 Most Perfect 100s\n"
-    for i, u in enumerate(by_perfects[:5], 1):
-        msg += f"{i}. <@{u['user_id']}> — `{u['perfects']}` {get_activity_text(u)}\n"
-
+        
     return msg
 
 
@@ -508,11 +532,12 @@ async def on_error(event_method: str, *args: Any, **kwargs: Any) -> None:
 @bot.command(name="maphelp")
 async def maphelp(ctx: commands.Context, *, location: Optional[str] = None) -> None:
     help_text = f"""**🗺️ MapTap Tracker Commands 🗺️**
-*Note: All commands are sent via Direct Message by default. Type `h` (here) after any command to display it in the channel (e.g., `{PREFIX}leaderboard here`)*
+*Note: All commands are sent via Direct Message by default. Type `h` (here) after any command to display it in the channel (e.g., `{PREFIX}leaderboard h`)*
 
 `{PREFIX}weeklyboard` - Shows the full board with everyone's rank movements since Monday.
 `{PREFIX}leaderboard` - Shows the Top 5 players across all categories.
 `{PREFIX}boardavg` - Shows everyone ranked by Average Guess Score.
+`{PREFIX}boardhigh` - Shows the top 15 single-game scores.
 `{PREFIX}boardtotal` - Shows everyone ranked by Total Overall Score.
 `{PREFIX}boardperfect` - Shows everyone ranked by Most Perfect 100s.
 `{PREFIX}rank` - Shows your personal rank and stats in every category.
@@ -613,10 +638,28 @@ async def boardavg(ctx: commands.Context, *, location: Optional[str] = None) -> 
         msg += "*No players qualify yet.*\n"
 
     for i, u in enumerate(avg_eligible, 1):
-        msg += f"{i}. <@{u['user_id']}> — `{u['avg_guess']:.1f}` {get_activity_text(u)}\n"
+        msg += f"{i}. <@{u['user_id']}> — `{u['avg_guess']:.1f}` {get_detailed_activity_text(u)}\n"
 
     await send_response(ctx, msg, location)
 
+@bot.command(name="boardhigh")
+async def boardhigh(ctx: commands.Context, *, location: Optional[str] = None) -> None:
+    c.execute("""
+        SELECT user_id, score, date_played
+        FROM scores
+        ORDER BY score DESC, date_played ASC
+        LIMIT 15
+    """)
+    rows = c.fetchall()
+    if not rows:
+        await send_response(ctx, "No scores yet!", location)
+        return
+
+    msg = "🔥 Leaderboard: Highest Single-Game Scores 🔥\n\n"
+    for i, (uid, best_score, date_played) in enumerate(rows, 1):
+        msg += f"{i}. <@{uid}> — `{best_score}` *( {date_played} )*\n"
+
+    await send_response(ctx, msg, location)
 
 @bot.command(name="boardtotal")
 async def boardtotal(ctx: commands.Context, *, location: Optional[str] = None) -> None:
@@ -628,7 +671,7 @@ async def boardtotal(ctx: commands.Context, *, location: Optional[str] = None) -
     stats.sort(key=lambda x: x["total_score"], reverse=True)
     msg = "🗺️ Leaderboard: Total Score 🗺️\n\n"
     for i, u in enumerate(stats, 1):
-        msg += f"{i}. <@{u['user_id']}> — `{u['total_score']}` {get_activity_text(u)}\n"
+        msg += f"{i}. <@{u['user_id']}> — `{u['total_score']}` {get_detailed_activity_text(u)}\n"
 
     await send_response(ctx, msg, location)
 
@@ -643,7 +686,7 @@ async def boardperfect(ctx: commands.Context, *, location: Optional[str] = None)
     stats.sort(key=lambda x: x["perfects"], reverse=True)
     msg = "🗺️ Leaderboard: Perfect 100s 🗺️\n\n"
     for i, u in enumerate(stats, 1):
-        msg += f"{i}. <@{u['user_id']}> — `{u['perfects']}` 💯 {get_activity_text(u)}\n"
+        msg += f"{i}. <@{u['user_id']}> — `{u['perfects']}` 💯 {get_detailed_activity_text(u)}\n"
 
     await send_response(ctx, msg, location)
 
@@ -662,6 +705,7 @@ async def rank(ctx: commands.Context, *, location: Optional[str] = None) -> None
     by_avg_final = sorted(avg_eligible, key=lambda x: x["avg_final"], reverse=True)
     by_avg_guess = sorted(avg_eligible, key=lambda x: x["avg_guess"], reverse=True)
     by_perfects = sorted(stats, key=lambda x: x["perfects"], reverse=True)
+    by_best = sorted(stats, key=lambda x: x["best_score"], reverse=True)
 
     def get_rank(sorted_list: List[Dict[str, Any]]) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
         for i, u in enumerate(sorted_list, 1):
@@ -678,6 +722,7 @@ async def rank(ctx: commands.Context, *, location: Optional[str] = None) -> None
     rank_avg_final, _ = get_rank(by_avg_final)
     rank_avg_guess, _ = get_rank(by_avg_guess)
     rank_perfects, _ = get_rank(by_perfects)
+    rank_best, _ = get_rank(by_best)
 
     total_players = len(stats)
     total_eligible = len(avg_eligible)
@@ -692,6 +737,7 @@ async def rank(ctx: commands.Context, *, location: Optional[str] = None) -> None
     msg += f"Avg Final Score: {format_avg_rank(rank_avg_final, u_data['avg_final'])}\n"
     msg += f"Avg Guess Score: {format_avg_rank(rank_avg_guess, u_data['avg_guess'])}\n"
     msg += f"Perfect 100s: Rank #{rank_perfects} of {total_players} `({u_data['perfects']} 💯)`\n"
+    msg += f"Best Single Game: Rank #{rank_best} of {total_players} `({u_data['best_score']} pts)`\n"
 
     await send_response(ctx, msg, location)
 
