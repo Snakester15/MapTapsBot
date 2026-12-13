@@ -61,7 +61,12 @@ c.execute(
        (message_id INTEGER PRIMARY KEY, user_id INTEGER, username TEXT, score INTEGER, perfect_100s INTEGER, date_played TEXT)"""
 )
 conn.commit()
-
+existing_cols = {row[1] for row in c.execute("PRAGMA table_info(scores)").fetchall()}
+if "guess_sum" not in existing_cols:
+    c.execute("ALTER TABLE scores ADD COLUMN guess_sum INTEGER")
+if "guesses" not in existing_cols:
+    c.execute("ALTER TABLE scores ADD COLUMN guesses TEXT")
+conn.commit()
 recent_snapshots: Dict[int, Dict[str, Any]] = {}
 
 
@@ -154,54 +159,85 @@ def get_last_monday_cutoff() -> str:
 
     return (most_recent_monday - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 
+def parse_maptap_message(content: str):
+    """Returns (score, perfect_100s, guess_sum, guesses_str) from a MapTap share post, or None."""
+    if "maptap.gg" not in content or "Final score:" not in content:
+        return None
 
-def get_user_stats(before_date: Optional[str] = None) -> List[Dict[str, Any]]:
+    match = re.search(r"Final score:\s*(\d+)", content)
+    if not match:
+        return None
+
+    score = int(match.group(1))
+    prefix = content.split("Final score:", 1)[0]
+    cleaned_prefix = re.sub(r"<a?:[a-zA-Z0-9_]+:\d+>", " ", prefix)
+    cleaned_prefix = re.sub(r"<[@#][!&]?\d+>", " ", cleaned_prefix)
+    nums = [int(n) for n in re.findall(r"\b\d+\b", cleaned_prefix)]
+
+    # Validate the 5 round guesses against MapTap's 1x, 1x, 2x, 3x, 3x formula
+    valid_guesses = None
+    if len(nums) >= 5:
+        for start in range(len(nums) - 5, -1, -1):
+            cand = nums[start:start + 5]
+            if all(0 <= g <= 100 for g in cand):
+                weighted = cand[0] + cand[1] + 2 * cand[2] + 3 * cand[3] + 3 * cand[4]
+                if weighted == score:
+                    valid_guesses = cand
+                    break
+
+    if valid_guesses is not None:
+        perfect_100s = valid_guesses.count(100)
+        guess_sum = sum(valid_guesses)
+        guesses_str = ",".join(str(g) for g in valid_guesses)
+    else:
+        fallback = [g for g in nums[-5:] if 0 <= g <= 100]
+        perfect_100s = fallback.count(100)
+        guess_sum = sum(fallback) if len(fallback) == 5 else None
+        guesses_str = ",".join(str(g) for g in fallback) if len(fallback) == 5 else None
+
+    return score, perfect_100s, guess_sum, guesses_str
+
+def get_user_stats(before_date=None):
     if before_date:
-        c.execute(
-            """
-            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played)
+        c.execute("""
+            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum)
             FROM scores
             WHERE date_played <= ?
             GROUP BY user_id
-            """,
-            (before_date,),
-        )
+        """, (before_date,))
     else:
-        c.execute(
-            """
-            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played)
+        c.execute("""
+            SELECT user_id, username, SUM(score), AVG(score), SUM(perfect_100s), COUNT(score), MAX(date_played), AVG(guess_sum)
             FROM scores
             GROUP BY user_id
-            """
-        )
+        """)
 
     results = c.fetchall()
-    stats: List[Dict[str, Any]] = []
+    stats = []
     today = datetime.datetime.now(datetime.timezone.utc).date()
 
     for r in results:
         last_played_str = r[6]
         if last_played_str:
-            last_played_date = datetime.datetime.strptime(last_played_str, "%Y-%m-%d").date()
+            last_played_date = datetime.datetime.strptime(last_played_str, '%Y-%m-%d').date()
             days_ago = max(0, (today - last_played_date).days)
         else:
             days_ago = 0
 
-        avg_val = float(r[3]) if r[3] is not None else 0.0
-        stats.append(
-            {
-                "user_id": int(r[0]),
-                "username": str(r[1]),
-                "total_score": int(r[2] or 0),
-                "avg_final": avg_val,
-                "avg_guess": avg_val / 10.0,
-                "perfects": int(r[4] or 0),
-                "games": int(r[5] or 0),
-                "days_ago": days_ago,
-            }
-        )
-    return stats
+        avg_final = r[3]
+        avg_guess = (r[7] / 5.0) if r[7] is not None else (avg_final / 10.0)
 
+        stats.append({
+            'user_id': r[0],
+            'username': r[1],
+            'total_score': r[2],
+            'avg_final': avg_final,
+            'avg_guess': avg_guess,
+            'perfects': r[4] or 0,
+            'games': r[5],
+            'days_ago': days_ago
+        })
+    return stats
 
 def get_activity_text(u: Dict[str, Any]) -> str:
     days_str = "today" if u["days_ago"] == 0 else f"{u['days_ago']} days ago"
@@ -403,46 +439,39 @@ async def on_message(message: discord.Message) -> None:
     if bot.user is not None and message.author == bot.user:
         return
 
-    if "maptap.gg" in message.content and "Final score:" in message.content:
-        match = re.search(r"Final score:\s*(\d+)", message.content)
-        if match:
-            score = int(match.group(1))
-            user_id = message.author.id
-            if isinstance(message.author, discord.Member) and message.author.nick:
-                username = message.author.nick
-            else:
-                username = message.author.display_name
-            msg_id = message.id
-            date_played = message.created_at.strftime("%Y-%m-%d")
+    parsed = parse_maptap_message(message.content)
+    if parsed:
+        score, perfect_100s, guess_sum, guesses_str = parsed
+        user_id = message.author.id
+        username = getattr(message.author, 'nick', None) or message.author.display_name
+        msg_id = message.id
+        date_played = message.created_at.strftime('%Y-%m-%d')
 
-            prefix_text = message.content.split("Final score:")[0]
-            guesses = re.findall(r"\b\d+\b", prefix_text)
-            perfect_100s = guesses.count("100")
+        stats_before = get_user_stats()
 
-            stats_before = get_user_stats()
+        try:
+            c.execute(
+                "INSERT INTO scores (message_id, user_id, username, score, perfect_100s, date_played, guess_sum, guesses) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, user_id, username, score, perfect_100s, date_played, guess_sum, guesses_str)
+            )
+            c.execute("UPDATE scores SET username = ? WHERE user_id = ?", (username, user_id))
+            conn.commit()
 
-            try:
-                c.execute(
-                    "INSERT INTO scores (message_id, user_id, username, score, perfect_100s, date_played) VALUES (?, ?, ?, ?, ?, ?)",
-                    (msg_id, user_id, username, score, perfect_100s, date_played),
-                )
-                c.execute("UPDATE scores SET username = ? WHERE user_id = ?", (username, user_id))
-                conn.commit()
+            stats_after = get_user_stats()
 
-                stats_after = get_user_stats()
+            await message.add_reaction('🗺️')
 
-                await message.add_reaction("🗺️")
+            if len(recent_snapshots) > 100:
+                recent_snapshots.pop(next(iter(recent_snapshots)))
 
-                if len(recent_snapshots) > 100:
-                    recent_snapshots.pop(next(iter(recent_snapshots)))
+            recent_snapshots[message.id] = {
+                'user_id': user_id,
+                'before': stats_before,
+                'after': stats_after
+            }
 
-                recent_snapshots[message.id] = {
-                    "user_id": user_id,
-                    "before": stats_before,
-                    "after": stats_after,
-                }
-            except sqlite3.IntegrityError:
-                pass
+        except sqlite3.IntegrityError:
+            pass
 
     await bot.process_commands(message)
 
@@ -522,7 +551,7 @@ async def version_cmd(ctx: commands.Context, *, location: Optional[str] = None) 
 @bot.command(name="export")
 @is_bot_admin()
 async def export_db(ctx: commands.Context) -> None:
-    c.execute("SELECT message_id, user_id, username, score, perfect_100s, date_played FROM scores")
+    c.execute("SELECT message_id, user_id, username, score, perfect_100s, guess_sum, guesses, date_played FROM scores")
     rows = c.fetchall()
 
     if not rows:
@@ -532,7 +561,7 @@ async def export_db(ctx: commands.Context) -> None:
     csv_buffer = io.StringIO()
     csv_writer = csv.writer(csv_buffer)
 
-    csv_writer.writerow(["Message ID", "User ID", "Nickname", "Final Score", "Perfect 100s", "Date Played"])
+    csv_writer.writerow(['Message ID', 'User ID', 'Nickname', 'Final Score', 'Perfect 100s', 'Guess Sum', 'Guesses', 'Date Played'])
     csv_writer.writerows(rows)
 
     csv_buffer.seek(0)
@@ -673,42 +702,40 @@ async def rank(ctx: commands.Context, *, location: Optional[str] = None) -> None
 
 @bot.command(name="sync")
 @is_bot_admin()
-async def sync_history(ctx: commands.Context, limit: int = 1000) -> None:
+async def sync_history(ctx, limit: int = 1000):
     await ctx.send(f"Scanning the last **{limit}** messages... This might take a moment.")
-    count = 0
+    added = 0
+    updated = 0
     async for message in ctx.channel.history(limit=limit):
         if bot.user is not None and message.author == bot.user:
             continue
 
-        if "maptap.gg" in message.content and "Final score:" in message.content:
-            match = re.search(r"Final score:\s*(\d+)", message.content)
-            if match:
-                score = int(match.group(1))
-                user_id = message.author.id
-                if isinstance(message.author, discord.Member) and message.author.nick:
-                    username = message.author.nick
-                else:
-                    username = message.author.display_name
-                msg_id = message.id
-                date_played = message.created_at.strftime("%Y-%m-%d")
+        parsed = parse_maptap_message(message.content)
+        if parsed:
+            score, perfect_100s, guess_sum, guesses_str = parsed
+            user_id = message.author.id
+            username = getattr(message.author, 'nick', None) or message.author.display_name
+            msg_id = message.id
+            date_played = message.created_at.strftime('%Y-%m-%d')
 
-                prefix_text = message.content.split("Final score:")[0]
-                guesses = re.findall(r"\b\d+\b", prefix_text)
-                perfect_100s = guesses.count("100")
-
-                try:
+            try:
+                c.execute(
+                    "INSERT INTO scores (message_id, user_id, username, score, perfect_100s, date_played, guess_sum, guesses) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (msg_id, user_id, username, score, perfect_100s, date_played, guess_sum, guesses_str)
+                )
+                c.execute("UPDATE scores SET username = ? WHERE user_id = ?", (username, user_id))
+                added += 1
+            except sqlite3.IntegrityError:
+                if guess_sum is not None:
                     c.execute(
-                        "INSERT INTO scores (message_id, user_id, username, score, perfect_100s, date_played) VALUES (?, ?, ?, ?, ?, ?)",
-                        (msg_id, user_id, username, score, perfect_100s, date_played),
+                        "UPDATE scores SET guess_sum = ?, guesses = ?, perfect_100s = ? WHERE message_id = ? AND guess_sum IS NULL",
+                        (guess_sum, guesses_str, perfect_100s, msg_id)
                     )
-                    c.execute("UPDATE scores SET username = ? WHERE user_id = ?", (username, user_id))
-                    count += 1
-                except sqlite3.IntegrityError:
-                    pass
+                    if c.rowcount > 0:
+                        updated += 1
 
     conn.commit()
-    await ctx.send(f"**Sync Complete!** Found and saved **{count}** MapTap scores.")
-
+    await ctx.send(f"**Sync Complete!** Added **{added}** new scores and backfilled **{updated}** existing scores with guess data.")
 
 if __name__ == "__main__":
     bot.run(TOKEN)
