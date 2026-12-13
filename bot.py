@@ -131,7 +131,7 @@ async def send_response(ctx: commands.Context, text: str, location_arg: Optional
     """Handles routing the message to either a DM or the Channel, safely chunking and silencing pings."""
     chunks = chunk_message(text)
 
-    if location_arg and location_arg.lower().strip() == "here":
+    if location_arg and location_arg.lower().strip() == "h":
         for chunk in chunks:
             await ctx.send(chunk, allowed_mentions=discord.AllowedMentions.none())
     else:
@@ -393,10 +393,6 @@ async def weekly_leaderboard() -> None:
             await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none())
 
 
-@weekly_leaderboard.before_loop
-async def before_weekly_leaderboard() -> None:
-    await bot.wait_until_ready()
-
 
 # --- EVENTS ---
 @bot.event
@@ -512,7 +508,7 @@ async def on_error(event_method: str, *args: Any, **kwargs: Any) -> None:
 @bot.command(name="maphelp")
 async def maphelp(ctx: commands.Context, *, location: Optional[str] = None) -> None:
     help_text = f"""**🗺️ MapTap Tracker Commands 🗺️**
-*Note: All commands are sent via Direct Message by default. Type `here` after any command to display it in the channel (e.g., `{PREFIX}leaderboard here`)*
+*Note: All commands are sent via Direct Message by default. Type `h` (here) after any command to display it in the channel (e.g., `{PREFIX}leaderboard here`)*
 
 `{PREFIX}weeklyboard` - Shows the full board with everyone's rank movements since Monday.
 `{PREFIX}leaderboard` - Shows the Top 5 players across all categories.
