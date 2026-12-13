@@ -1,0 +1,11 @@
+# Python virtual environment
+venv/
+
+# Bot secrets and live database
+config.json
+maptap.db
+bot.log
+
+# Python cache files
+__pycache__/
+*.py[cod]
