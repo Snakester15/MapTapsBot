@@ -4,7 +4,7 @@ set -e
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 VENV_DIR="$SCRIPT_DIR/venv"
 CONFIG_FILE="$SCRIPT_DIR/config.json"
-SERVICE_NAME="mapttapsbot"
+SERVICE_NAME="maptapsbot"
 INIT_SCRIPT="/etc/init.d/$SERVICE_NAME"
 LOG_FILE="/var/log/${SERVICE_NAME}.log"
 DEFAULT_PREFIX="!"

@@ -5,7 +5,7 @@ main() {
     SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
     VENV_DIR="$SCRIPT_DIR/venv"
     VERSION_FILE="$SCRIPT_DIR/VERSION"
-    SERVICE_NAME="mapttapsbot"
+    SERVICE_NAME="maptapsbot"
 
     cd "$SCRIPT_DIR"
 
